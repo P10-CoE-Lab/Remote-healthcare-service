@@ -6,6 +6,12 @@ persona_id: elderly_hypertensive
 description: "Male, 72 years old, long-standing hypertension, elevated resting HR"
 poc_type: healthcare
 
+# Age band and sex used to pick population reference values (config/population_norms.yaml).
+demographics:
+  age_band: "60-79"
+  sex: male
+
+
 baseline:
   heart_rate:
     min: 72

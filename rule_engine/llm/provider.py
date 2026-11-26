@@ -133,8 +133,8 @@ class OpenAIProvider(LLMProvider):
 # ---------------------------------------------------------------------------
 
 _GEMINI_DEFAULTS = {
-    "fast":    "gemini-2.0-flash",
-    "quality": "gemini-2.0-flash",
+    "fast":    "gemini-3.5-flash",
+    "quality": "gemini-3.5-flash",
 }
 
 

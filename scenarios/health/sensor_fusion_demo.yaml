@@ -1,0 +1,88 @@
+# scenarios/health/sensor_fusion_demo.yaml
+# Shows why movement context matters: the same high heart rate is treated
+# differently depending on whether the wearer is moving, then a fall.
+#
+#   resting              HR normal, wrist still                     -> no alerts
+#   exertion             HR high, wrist moving (expected exertion)  -> plain tachycardia
+#                                                                      rule only; fusion rule stays quiet
+#   still_tachycardia    HR high, wrist still (suspicious)          -> H-COMBINED-INACTIVE (critical)
+#   recovery             HR settles, wrist still                    -> alerts clear
+#   fall (event)         fall flag + acceleration spike             -> H-FALL-cloud (emergency)
+#
+# Replays the wrist unit's accelerometer and fall flag, so it works without hardware.
+# Fusion rules are in config/cloud_rules.yaml (windows scale as 30 s / compression).
+
+schema_version: "1.0"
+scenario_id: sensor_fusion_demo
+description: "Same heart rate, different meaning: exertion vs. tachycardia while still, then a fall"
+persona: generic_wearable_patient
+poc_type: healthcare
+
+total_duration_minutes: 32
+compression: 10                    # 32 min plays in about 3 minutes
+
+phases:
+  - name: resting
+    start_minute: 0
+    end_minute: 6
+    sensors:
+      heart_rate:
+        min: 66
+        max: 80
+        behavior: oscillating_stable
+      accel_magnitude:
+        min: 0.95
+        max: 1.10
+        behavior: oscillating_stable
+    noise_intensity: low
+
+  - name: exertion
+    start_minute: 6
+    end_minute: 14
+    sensors:
+      heart_rate:
+        min: 108
+        max: 124
+        behavior: mean_reverting
+      accel_magnitude:
+        min: 1.6
+        max: 2.4
+        behavior: mean_reverting
+    noise_intensity: medium
+
+  - name: still_tachycardia
+    start_minute: 14
+    end_minute: 22
+    sensors:
+      heart_rate:
+        min: 108
+        max: 124
+        behavior: mean_reverting
+      accel_magnitude:
+        min: 0.95
+        max: 1.10
+        behavior: oscillating_stable
+    noise_intensity: medium
+
+  - name: recovery
+    start_minute: 22
+    end_minute: 32
+    sensors:
+      heart_rate:
+        min: 68
+        max: 84
+        behavior: oscillating_stable
+      accel_magnitude:
+        min: 0.95
+        max: 1.10
+        behavior: oscillating_stable
+    noise_intensity: low
+
+events:
+  - at_minute: 27
+    type: fall
+    description: "Wearer falls — wrist unit raises its fall flag"
+    overrides:
+      fall_detected: 1
+      accel_magnitude: 3.5
+    duration_seconds: 3

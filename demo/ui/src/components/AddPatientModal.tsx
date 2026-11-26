@@ -1,11 +1,17 @@
 import { useState } from 'react';
-import { X, Play, ChevronDown, ChevronUp, Loader2, Cpu, Radio } from 'lucide-react';
+import { X, Play, ChevronDown, ChevronUp, Loader2, Cpu, Radio, Brain, Users, Stethoscope } from 'lucide-react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { getScenarioCatalog } from '../api/scenarios';
 import { getPersonas } from '../api/personas';
 import { addPatient } from '../api/patients';
-import type { PatientSource } from '../types';
+import type { PatientSource, BaselineMode } from '../types';
 import { cn } from '../lib/utils';
+
+const BASELINE_MODES: { value: BaselineMode; label: string; icon: typeof Brain; desc: string }[] = [
+  { value: 'learned',    label: 'Auto-learn (AI)',   icon: Brain,       desc: 'Collects samples, fits a personal baseline automatically' },
+  { value: 'population', label: 'Population',        icon: Users,       desc: 'Uses the persona\'s standard range, no learning wait' },
+  { value: 'clinician',  label: 'Clinician will set', icon: Stethoscope, desc: 'Population range until a clinician sets one' },
+];
 
 interface AddPatientModalProps {
   currentCount: number;
@@ -36,6 +42,7 @@ export function AddPatientModal({ currentCount, hasHardwarePatient, onClose }: A
   const [compression, setSpeed] = useState(10);
   const [deviceId, setDeviceId] = useState('hw-wrist-01');
   const [personaId, setPersonaId] = useState('');
+  const [baselineMode, setBaselineMode] = useState<BaselineMode>('learned');
   const [error, setError]       = useState('');
   const [expandedIdx, setExpanded] = useState<number | null>(null);
 
@@ -60,8 +67,9 @@ export function AddPatientModal({ currentCount, hasHardwarePatient, onClose }: A
             source: 'hardware',
             device_id: deviceId.trim(),
             persona_id: personaId,
+            baseline_mode: baselineMode,
           })
-        : addPatient({ label: label.trim() || `Patient ${nextNum}`, source: 'simulated', scenario_path: scenarioPath, compression }),
+        : addPatient({ label: label.trim() || `Patient ${nextNum}`, source: 'simulated', scenario_path: scenarioPath, compression, baseline_mode: baselineMode }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['fleet'] });
       onClose();
@@ -169,6 +177,36 @@ export function AddPatientModal({ currentCount, hasHardwarePatient, onClose }: A
                 placeholder="e.g. Patient 004"
                 className="w-full px-3 py-2.5 rounded-lg border border-slate-300 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent transition"
               />
+            </div>
+
+            {/* Baseline strategy */}
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                Baseline Strategy
+              </label>
+              <div className="flex flex-col gap-2">
+                {BASELINE_MODES.map(({ value, label: modeLabel, icon: Icon, desc }) => (
+                  <button
+                    key={value}
+                    type="button"
+                    onClick={() => setBaselineMode(value)}
+                    className={cn(
+                      'flex items-start gap-2.5 px-3 py-2 rounded-lg text-left border transition-all',
+                      baselineMode === value
+                        ? 'bg-blue-50 border-blue-400'
+                        : 'bg-white border-slate-300 hover:border-blue-300',
+                    )}
+                  >
+                    <Icon size={15} className={cn('shrink-0 mt-0.5', baselineMode === value ? 'text-blue-600' : 'text-slate-400')} />
+                    <div className="min-w-0">
+                      <p className={cn('text-sm font-semibold', baselineMode === value ? 'text-blue-800' : 'text-slate-800')}>
+                        {modeLabel}
+                      </p>
+                      <p className="text-xs text-slate-500 mt-0.5 leading-snug">{desc}</p>
+                    </div>
+                  </button>
+                ))}
+              </div>
             </div>
 
             {/* Hardware fields */}

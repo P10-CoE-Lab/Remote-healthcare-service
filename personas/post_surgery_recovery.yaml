@@ -6,6 +6,12 @@ persona_id: post_surgery_recovery
 description: "Male, 58 years old, post-cardiac surgery, SpO2-sensitive, on monitoring protocol"
 poc_type: healthcare
 
+# Age band and sex used to pick population reference values (config/population_norms.yaml).
+demographics:
+  age_band: "40-59"
+  sex: male
+
+
 baseline:
   heart_rate:
     min: 65

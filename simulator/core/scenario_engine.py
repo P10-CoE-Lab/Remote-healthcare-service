@@ -40,8 +40,10 @@ from simulator.engine.correlation import CorrelationEngine
 from simulator.engine.fault import FaultController, FaultEvent
 from rule_engine.edge.config import load_edge_config
 from rule_engine.edge.engine import EdgeEngine
+from simulator.sensors.accel_sensor import AccelSensor
 from simulator.sensors.base import BaseSensor, SensorReading
 from simulator.sensors.battery_sensor import BatterySensor
+from simulator.sensors.fall_sensor import FallSensor
 from simulator.sensors.heart_rate_sensor import HeartRateSensor
 from simulator.sensors.hrv_sensor import HRVSensor
 from simulator.sensors.imu_sensor import IMUSensor
@@ -767,7 +769,16 @@ class ScenarioEngine:
                         threshold_multiplier= self._threshold_multiplier,
                     ))
             elif sensor_name == "accel_magnitude":
-                continue  # handled by IMUSensor
+                if "posture_angle" in persona_sensors:
+                    continue  # handled by IMUSensor
+                # No IMU on this persona (healthcare wrist wearable) — publish directly
+                sensors.append(AccelSensor(
+                    params=               params,
+                    mapper=               self._mapper,
+                    threshold_multiplier= self._threshold_multiplier,
+                ))
+            elif sensor_name == "fall_detected":
+                sensors.append(FallSensor(sampling_interval_ms=params.sampling_interval_ms))
             elif sensor_name in ("accel_x", "accel_y", "accel_z"):
                 continue  # derived outputs of IMUSensor
             elif sensor_name == "heart_rate":

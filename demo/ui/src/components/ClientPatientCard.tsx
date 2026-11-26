@@ -1,11 +1,12 @@
 import { useState } from 'react';
-import { Heart, Wind, Activity, BatteryLow, BatteryMedium, BatteryFull, WifiOff, ExternalLink, Brain } from 'lucide-react';
+import { Heart, Wind, Activity, BatteryLow, BatteryMedium, BatteryFull, WifiOff, ExternalLink, Brain, Stethoscope, Clock } from 'lucide-react';
 import type { PatientState } from '../types';
 import { usePatientVitals } from '../hooks/usePatientVitals';
 import { VitalsSparkline } from './VitalsSparkline';
 import { SummaryModal } from './SummaryModal';
+import { SetBaselineModal } from './SetBaselineModal';
 import { clinicalStatus, STATUS_STYLES } from '../lib/clinical';
-import { cn, hrColor, spo2Color, hrvColor, sparklineColor } from '../lib/utils';
+import { cn, hrColor, spo2Color, hrvColor, sparklineColor, baselineBadgeKind } from '../lib/utils';
 
 interface ClientPatientCardProps {
   patient: PatientState;
@@ -30,7 +31,8 @@ function BatteryChip({ level }: { level: number | null | undefined }) {
 }
 
 export function ClientPatientCard({ patient }: ClientPatientCardProps) {
-  const [summaryOpen, setSummaryOpen] = useState(false);
+  const [summaryOpen, setSummaryOpen]   = useState(false);
+  const [baselineModalOpen, setBaselineModalOpen] = useState(false);
 
   const vitals         = usePatientVitals(patient.device_id);
   const isDisconnected = patient.device_paused === true;
@@ -41,6 +43,7 @@ export function ClientPatientCard({ patient }: ClientPatientCardProps) {
 
   const baselineActive = patient.baseline_state === 'active';
   const bl             = patient.baseline_info ?? null;
+  const badgeKind       = baselineBadgeKind(patient.baseline_state, bl);
 
   const hrThreshold = baselineActive && bl ? Math.round(bl.hr_mean + 2 * bl.hr_std) : 100;
   const hrRange     = bl ? `${Math.round(bl.hr_mean - 1.5 * bl.hr_std)}–${Math.round(bl.hr_mean + 1.5 * bl.hr_std)}` : null;
@@ -119,6 +122,16 @@ export function ClientPatientCard({ patient }: ClientPatientCardProps) {
         </div>
       )}
 
+      {/* Awaiting-clinician notice — additive only, never replaces the risk
+          status above: the patient is still actively monitored (on the
+          population baseline) while this is shown. */}
+      {!isDisconnected && badgeKind === 'awaiting_clinician' && (
+        <div className="mx-5 mb-3 px-3 py-2 bg-amber-50 border border-amber-200 rounded-xl flex items-center gap-2 text-xs text-amber-800">
+          <Clock size={12} className="shrink-0 text-amber-500" />
+          <span>Awaiting your baseline — monitoring on population defaults for now</span>
+        </div>
+      )}
+
       {/* Vitals — always visible; dimmed when disconnected */}
       <div className={cn('px-5 pb-3', isDisconnected && 'opacity-60')}>
         <div className="grid grid-cols-3 gap-3 mb-3">
@@ -161,22 +174,40 @@ export function ClientPatientCard({ patient }: ClientPatientCardProps) {
         </div>
       </div>
 
-      {/* AI Briefing button + watermark */}
-      {baselineActive && (
-        <div className="px-5 pb-4 flex items-center justify-between">
+      {/* Baseline actions + provenance caption */}
+      <div className="px-5 pb-4 flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
           <button
-            onClick={() => setSummaryOpen(true)}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-blue-700 border border-blue-200 bg-blue-50 hover:bg-blue-100 transition-colors"
+            onClick={() => setBaselineModalOpen(true)}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-emerald-700 border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 transition-colors"
           >
-            <Brain size={12} />
-            AI Briefing
+            <Stethoscope size={12} />
+            Set Baseline
           </button>
-          <span className="text-[9px] text-slate-300 select-none">AI Personalised</span>
+          {baselineActive && (
+            <button
+              onClick={() => setSummaryOpen(true)}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-blue-700 border border-blue-200 bg-blue-50 hover:bg-blue-100 transition-colors"
+            >
+              <Brain size={12} />
+              AI Briefing
+            </button>
+          )}
         </div>
-      )}
+        <span className="text-[9px] text-slate-300 select-none whitespace-nowrap">
+          {badgeKind === 'manual'             ? 'Clinician Set' :
+           badgeKind === 'population'         ? 'Population Default' :
+           badgeKind === 'awaiting_clinician' ? 'Awaiting Baseline' :
+           badgeKind === 'learned'            ? 'AI Personalised' : ''}
+        </span>
+      </div>
 
       {summaryOpen && (
         <SummaryModal patient={patient} onClose={() => setSummaryOpen(false)} />
+      )}
+
+      {baselineModalOpen && (
+        <SetBaselineModal patient={patient} onClose={() => setBaselineModalOpen(false)} />
       )}
     </div>
   );

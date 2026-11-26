@@ -44,10 +44,13 @@ private:
     char patientLabel[64] = "Unregistered Device";
     char configTopic[80];
 
-    long hrSeq   = 0;
-    long spo2Seq = 0;
-    long hrvSeq  = 0;
-    long tempSeq = 0;
+    long hrSeq      = 0;
+    long spo2Seq    = 0;
+    long hrvSeq     = 0;
+    long tempSeq    = 0;
+    long accelSeq   = 0;
+    long fallSeq    = 0;
+    long batterySeq = 0;
 };
 
 #endif

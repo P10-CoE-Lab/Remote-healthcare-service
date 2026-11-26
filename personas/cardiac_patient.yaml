@@ -6,6 +6,12 @@ persona_id: cardiac_patient
 description: "Female, 65 years old, known cardiac risk, remote monitoring patient"
 poc_type: healthcare
 
+# Age band and sex used to pick population reference values (config/population_norms.yaml).
+demographics:
+  age_band: "60-79"
+  sex: female
+
+
 # ---------------------------------------------------------------------------
 # Baseline sensor ranges — healthy resting state for this patient
 # ---------------------------------------------------------------------------

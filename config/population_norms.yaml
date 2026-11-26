@@ -1,0 +1,130 @@
+# config/population_norms.yaml
+#
+# Population reference values used to SEED the "population" baseline mode
+# (see simulator/core/population_norms.py and demo/demo_api.py).
+#
+# BACKEND ONLY. The `sources`, `status` and `note` fields are for developers and
+# clinical reviewers. They are never returned by the Demo API and never shown
+# in the UI. If an info button is wanted later, use population_norms.norm_info().
+#
+# status:
+#   sourced      value read from the cited publication (spot-checked)
+#   placeholder  POC default with no published source. Replace after clinician
+#                validation, as in a real deployment.
+#
+# Age bands follow the source (NHANES): 20-39, 40-59, 60-79, 80+. Not re-binned.
+# sex: "any" is the fallback when a persona has no sex set.
+
+schema_version: "1.0"
+
+sources:
+  nhanes_rpr_2011:
+    citation: >-
+      Ostchega Y, Porter KS, Hughes J, Dillon CF, Nwankwo T. Resting pulse rate
+      reference data for children, adolescents, and adults: United States,
+      1999-2008. National Health Statistics Reports 41. 2011.
+    url: https://www.cdc.gov/nchs/data/nhsr/nhsr041.pdf
+    location: Tables 1-3
+    conditions: >-
+      Seated, ~4 min rest, 30 s radial count x2. Excludes people with a medical
+      condition or medication that affects resting pulse.
+  van_den_berg_2018:
+    citation: >-
+      van den Berg ME et al. Normal Values of Corrected Heart-Rate Variability in
+      10-Second Electrocardiograms for All Ages. Front Physiol. 2018;9:424.
+    doi: 10.3389/fphys.2018.00424
+    correction: 10.3389/fphys.2019.01373   # corrigendum, affects Supplementary Table S5 only
+    location: Table 4 (RMSSDc)
+    conditions: 10 s, 12-lead ECG, supine, heart-rate corrected (60 bpm reference)
+  obermeyer_2017:
+    citation: >-
+      Obermeyer Z, Samra JK, Mullainathan S. Individual differences in normal body
+      temperature. BMJ. 2017;359:j5468.
+    doi: 10.1136/bmj.j5468
+    location: Abstract and Table 2
+
+vitals:
+
+  # -------------------------------------------------------------------------
+  # Heart rate (bpm). SEEDS the baseline. std = (p97_5 - p2_5) / 3.92.
+  # -------------------------------------------------------------------------
+  heart_rate:
+    unit: bpm
+    status: sourced
+    source: nhanes_rpr_2011
+    std_method: percentile_span        # (p97_5 - p2_5) / 3.92, assumes ~normal
+    bands:
+      "20-39":
+        any:    {mean: 73, p2_5: 51, p50: 71, p97_5: 98}
+        male:   {mean: 71, p2_5: 50, p50: 69, p97_5: 95}
+        female: {mean: 76, p2_5: 55, p50: 74, p97_5: 99}
+      "40-59":
+        any:    {mean: 72, p2_5: 51, p50: 70, p97_5: 96}
+        male:   {mean: 71, p2_5: 49, p50: 68, p97_5: 95}
+        female: {mean: 73, p2_5: 53, p50: 71, p97_5: 97}
+      "60-79":
+        any:    {mean: 72, p2_5: 50, p50: 69, p97_5: 97}
+        male:   {mean: 70, p2_5: 48, p50: 67, p97_5: 98}
+        female: {mean: 73, p2_5: 54, p50: 70, p97_5: 96}
+      "80+":
+        any:    {mean: 72, p2_5: 51, p50: 70, p97_5: 98}
+        male:   {mean: 71, p2_5: 48, p50: 68, p97_5: 97}
+        female: {mean: 73, p2_5: 53, p50: 71, p97_5: 98}
+
+  # -------------------------------------------------------------------------
+  # SpO2 (%). PLACEHOLDER. No published age-specific healthy interval was found
+  # (only a broad "95-100% for most healthy individuals" statement). Values are
+  # POC defaults, slightly lower and wider with age. Needs clinician validation.
+  # -------------------------------------------------------------------------
+  spo2:
+    unit: percent
+    status: placeholder
+    note: Awaiting clinician validation.
+    bands:
+      "20-39": {any: {mean: 97.5, std: 1.0}}
+      "40-59": {any: {mean: 97.0, std: 1.2}}
+      "60-79": {any: {mean: 96.0, std: 1.5}}
+      "80+":   {any: {mean: 95.5, std: 1.5}}
+
+  # -------------------------------------------------------------------------
+  # HRV (ms). PLACEHOLDER for seeding. The device computes RMSSD over a rolling
+  # window from PPG; the published norms below are 10 s supine ECG, heart-rate
+  # corrected, and run much lower. Seeding from them would make real-device
+  # readings look anomalously high. Published data is kept under `reference`
+  # for clinician review, and is NOT used by the lookup.
+  # -------------------------------------------------------------------------
+  heart_rate_variability:
+    unit: ms
+    status: placeholder
+    note: >-
+      Device metric is rolling-window PPG RMSSD. Not comparable to the 10 s ECG
+      norms in `reference`. Awaiting clinician validation.
+    bands:
+      "20-39": {any: {mean: 50, std: 15}}
+      "40-59": {any: {mean: 40, std: 12}}
+      "60-79": {any: {mean: 32, std: 10}}
+      "80+":   {any: {mean: 28, std: 9}}
+    reference:
+      source: van_den_berg_2018
+      metric: RMSSDc (ms), median [2nd; 98th percentile]
+      use_for_seed: false
+      bands:
+        "20-29": {male: {p50: 51.9, p2: 16.0, p98: 182.7}, female: {p50: 63.7, p2: 19.8, p98: 212.9}}
+        "30-39": {male: {p50: 37.7, p2: 12.1, p98: 134.4}, female: {p50: 47.7, p2: 15.3, p98: 158.4}}
+        "40-49": {male: {p50: 29.9, p2: 9.8,  p98: 111.5}, female: {p50: 35.8, p2: 12.1, p98: 118.5}}
+        "50-59": {male: {p50: 24.1, p2: 7.7,  p98: 102.5}, female: {p50: 27.3, p2: 9.5,  p98: 95.6}}
+        "60-69": {male: {p50: 20.7, p2: 6.2,  p98: 114.6}, female: {p50: 22.6, p2: 8.0,  p98: 92.2}}
+        "70-79": {male: {p50: 19.0, p2: 5.4,  p98: 157.1}, female: {p50: 20.3, p2: 7.0,  p98: 112.1}}
+        "80-89": {male: {p50: 17.9, p2: 4.9,  p98: 230.1}, female: {p50: 19.2, p2: 6.3,  p98: 166.7}}
+
+  # -------------------------------------------------------------------------
+  # Body temperature (deg C). Display-only vital, not part of the baseline seed.
+  # Kept for reference.
+  # -------------------------------------------------------------------------
+  body_temperature:
+    unit: celsius
+    status: sourced
+    source: obermeyer_2017
+    use_for_seed: false
+    adults: {mean: 36.6, p2_5: 35.7, p97_5: 37.3}
+    age_effect_per_decade: -0.021

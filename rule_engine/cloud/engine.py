@@ -29,6 +29,17 @@ from rule_engine.shared.models import RuleAlert, RuleReading
 
 logger = get_logger(__name__)
 
+# Kept local (not imported from rule_analyzer.py) so CloudEngine stays
+# decoupled from any concrete Analyzer implementation — instant rules are
+# CloudEngine's own fast-path, independent of whichever Analyzer is injected.
+_INSTANT_OPERATORS = {
+    ">":  lambda v, t: v > t,
+    "<":  lambda v, t: v < t,
+    ">=": lambda v, t: v >= t,
+    "<=": lambda v, t: v <= t,
+    "==": lambda v, t: v == t,
+}
+
 
 class CloudEngine:
     """Windowed rule evaluator backed by a pluggable Analyzer."""
@@ -50,6 +61,10 @@ class CloudEngine:
         self._device_persona: dict[str, str]  = {}
         self._device_compression: dict[str, float] = {}
         self._device_label: dict[str, str] = {}
+
+        # Instant-rule cooldown — separate from the Analyzer's own cooldown
+        # tracking, since instant rules bypass the Analyzer entirely.
+        self._instant_last_alert: dict[tuple[str, str], float] = {}
 
         # Queue bridging paho thread → asyncio
         self._queue: asyncio.Queue[dict] = asyncio.Queue(maxsize=2000)
@@ -109,6 +124,17 @@ class CloudEngine:
     def _on_connect(self, client, userdata, flags, rc) -> None:
         if rc == 0:
             client.subscribe(f"{self._prefix}/#", qos=0)
+            # Clinician baseline overrides — published (retained) by demo_api.py's
+            # POST /patients/{id}/baseline, same retained-config-topic pattern as
+            # config/{device}/patient_label (published by demo_api, consumed by
+            # firmware). Here the consumer is this process, not firmware.
+            client.subscribe("config/+/baseline_override", qos=0)
+            # Baseline strategy selection at patient-add time (and the reset-to-
+            # auto-learn action) — published by demo_api.py's POST /patients/add
+            # and POST /patients/{id}/baseline/reset. Separate topic from
+            # baseline_override above: this carries a *mode*, not a clinician's
+            # typed-in range.
+            client.subscribe("config/+/baseline_mode", qos=0)
             logger.info(
                 "Cloud engine subscribed",
                 extra={"event": "cloud_subscribed", "topic": f"{self._prefix}/#"},
@@ -119,6 +145,20 @@ class CloudEngine:
     def _on_message(self, client, userdata, msg) -> None:
         try:
             payload = json.loads(msg.payload.decode("utf-8"))
+
+            # config/{device_id}/baseline_override or config/{device_id}/baseline_mode
+            # — control messages, not sensor readings. Tag them so _ingest_loop
+            # routes to the analyzer instead of treating them as a RuleReading.
+            topic_parts = msg.topic.split("/")
+            if len(topic_parts) == 3 and topic_parts[0] == "config" and topic_parts[2] in ("baseline_override", "baseline_mode"):
+                control = {"_control": topic_parts[2], "device_id": topic_parts[1], "payload": payload}
+                if self._loop is not None:
+                    try:
+                        self._loop.call_soon_threadsafe(self._queue.put_nowait, control)
+                    except asyncio.QueueFull:
+                        pass
+                return
+
             # Record arrival time NOW, in paho's thread, before any asyncio hand-off.
             # If we set the timestamp inside _ingest() (asyncio thread), all readings
             # queued during a 1-second timeout burst get the same timestamp, collapsing
@@ -158,6 +198,32 @@ class CloudEngine:
         while self._running:
             try:
                 payload = await asyncio.wait_for(self._queue.get(), timeout=1.0)
+
+                control = payload.get("_control")
+                if control == "baseline_override":
+                    device_id = payload["device_id"]
+                    persona_id = self._device_persona.get(device_id, "")
+                    try:
+                        self._analyzer.set_manual_baseline(device_id, persona_id, payload["payload"])
+                    except Exception as exc:
+                        logger.error(
+                            "set_manual_baseline failed",
+                            extra={"event": "manual_baseline_error", "device_id": device_id, "error": str(exc)},
+                        )
+                    continue
+                if control == "baseline_mode":
+                    device_id = payload["device_id"]
+                    persona_id = self._device_persona.get(device_id, "")
+                    mode_payload = payload["payload"]
+                    try:
+                        self._analyzer.set_baseline_mode(device_id, persona_id, mode_payload.get("mode", "learned"), mode_payload)
+                    except Exception as exc:
+                        logger.error(
+                            "set_baseline_mode failed",
+                            extra={"event": "baseline_mode_error", "device_id": device_id, "error": str(exc)},
+                        )
+                    continue
+
                 self._ingest(payload)
 
                 device_id = payload.get("device_id", "")
@@ -212,6 +278,43 @@ class CloudEngine:
         cutoff = time.time() - self._max_window
         while buf and buf[0][0] < cutoff:
             buf.popleft()
+
+        self._check_instant(reading)
+
+    def _check_instant(self, reading: RuleReading) -> None:
+        """Fire immediately on a single breaching reading, bypassing the
+        windowed buffer entirely — for events like a confirmed fall that
+        shouldn't wait for a sustained window to confirm."""
+        device_id = reading.device_id
+        now_mono  = time.monotonic()
+        for rule in self._config.instant_rules:
+            cond = rule.condition
+            if cond is None or cond.sensor != reading.sensor_name:
+                continue
+            op = _INSTANT_OPERATORS.get(cond.operator)
+            if op is None or not op(reading.value, cond.threshold):
+                continue
+
+            key = (rule.id, device_id)
+            if now_mono - self._instant_last_alert.get(key, 0.0) < rule.cooldown_seconds:
+                continue
+            self._instant_last_alert[key] = now_mono
+
+            self._publish_alert(RuleAlert(
+                rule_id=        rule.id,
+                description=    rule.description,
+                severity=       rule.severity,
+                source=         "cloud",
+                persona_id=     self._device_persona.get(device_id, ""),
+                device_id=      device_id,
+                sensor_name=    reading.sensor_name,
+                sensor_value=   reading.value,
+                threshold=      cond.threshold,
+                risk_score=     100.0,
+                risk_level=     "critical",
+                conditions_met= [f"{cond.sensor} {cond.operator} {cond.threshold} (instant)"],
+                patient_label=  self._device_label.get(device_id, device_id),
+            ))
 
     # ------------------------------------------------------------------
     # Evaluation — delegated to the Analyzer

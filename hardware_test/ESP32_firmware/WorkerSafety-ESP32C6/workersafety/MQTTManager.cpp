@@ -318,6 +318,20 @@ void MQTTManager::publishCanonicalSensors(const WorkerStatus& status)
     // detection: TMP102 always reads regardless of PPG state.
     publishCanonicalSensor("body_temperature", status.bodyTemperature, "celsius",
         phase, "normal", "good", false, ++tempSeq, ts);
+
+    // Motion/fall/battery — all independent of fingerDetected (unlike the
+    // three vitals above): accelerometer, fall state, and battery are real
+    // regardless of PPG contact. fall_detected is the firmware's own
+    // confirmed 4-state detection (impact -> inactivity confirm), not a
+    // raw threshold — the cloud rule engine trusts it directly rather than
+    // re-deriving a fall from accel_magnitude. See config/cloud_rules.yaml's
+    // instant_rules section.
+    publishCanonicalSensor("accel_magnitude", status.acceleration, "g",
+        phase, "normal", "good", false, ++accelSeq, ts);
+    publishCanonicalSensor("fall_detected", status.fallDetected ? 1.0f : 0.0f, "boolean",
+        phase, status.fallDetected ? "critical" : "normal", "good", false, ++fallSeq, ts);
+    publishCanonicalSensor("battery", (float)status.battery, "percent",
+        phase, "normal", "good", false, ++batterySeq, ts);
 }
 
 void MQTTManager::publishCanonicalSensor(const char* sensorName, float value, const char* unit,

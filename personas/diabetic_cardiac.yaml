@@ -6,6 +6,12 @@ persona_id: diabetic_cardiac
 description: "Female, 67 years old, Type 2 diabetes with cardiac comorbidity, SpO2 drops rapidly"
 poc_type: healthcare
 
+# Age band and sex used to pick population reference values (config/population_norms.yaml).
+demographics:
+  age_band: "60-79"
+  sex: female
+
+
 baseline:
   heart_rate:
     min: 68

@@ -14,8 +14,10 @@ from __future__ import annotations
 
 from typing import Type
 
+from simulator.sensors.accel_sensor import AccelSensor
 from simulator.sensors.base import BaseSensor
 from simulator.sensors.battery_sensor import BatterySensor
+from simulator.sensors.fall_sensor import FallSensor
 from simulator.sensors.heart_rate_sensor import HeartRateSensor
 from simulator.sensors.hrv_sensor import HRVSensor
 from simulator.sensors.imu_sensor import IMUSensor
@@ -36,6 +38,10 @@ SENSOR_REGISTRY: dict[str, Type[BaseSensor]] = {
     "heart_rate_variability": HRVSensor,
     "posture_angle":          IMUSensor,     # also produces accel streams
     "battery":                BatterySensor, # device-level, always present
+    # Healthcare wrist wearable (no IMU): published directly, not derived.
+    # Worker personas still get accel_magnitude from IMUSensor.
+    "accel_magnitude":        AccelSensor,
+    "fall_detected":          FallSensor,
 
     # Future sensors:
     # "ble_rssi":     BLESensor,

@@ -60,6 +60,13 @@ _CLINICAL_MIN_DEV_HR   = 8.0   # bpm
 _CLINICAL_MIN_DEV_SPO2 = 2.0   # %
 _CLINICAL_MIN_DEV_HRV  = 12.0  # ms
 
+# Number of synthetic rows to replicate a clinician-supplied baseline into
+# before handing it to _fit_and_publish(). The rows are identical (std=0
+# per feature), so the existing jitter-floor logic in _fit_and_publish()
+# floors jitter_stds to _CLINICAL_MIN_TRAIN_STD automatically — no special
+# casing needed for the manual path.
+_MANUAL_SYNTH_ROWS = 30
+
 
 @dataclass
 class DeviceBaseline:
@@ -74,6 +81,8 @@ class DeviceBaseline:
     hrv_mean:          float  = 0.0
     hrv_std:           float  = 0.0
     trained_at:        float  = 0.0  # monotonic timestamp when training completed
+    source:            str    = "learned"  # "learned" | "manual" | "population" — baseline provenance
+    awaiting_clinician: bool  = False  # True only for baseline_mode="clinician" until a real override arrives
 
 
 @dataclass
@@ -219,9 +228,6 @@ class PersonalisedAnalyzer(Analyzer):
         baseline: DeviceBaseline,
     ) -> None:
         """Fit IsolationForest + SHAP explainer on accumulated training vectors."""
-        from sklearn.ensemble import IsolationForest
-        import shap
-
         X = np.array(state.training_vectors, dtype=float)
         n = len(X)
 
@@ -232,6 +238,100 @@ class PersonalisedAnalyzer(Analyzer):
         if hi > lo:
             order = np.argsort(norms)
             X = X[order[lo:hi]]
+
+        self._fit_and_publish(device_id, persona_id, X, state, baseline)
+
+    def set_manual_baseline(self, device_id: str, persona_id: str, override: dict) -> None:
+        """Clinician-supplied baseline — overrides both the learned baseline and the
+        static population thresholds. Synthesizes a small identical-row training set
+        from the clinician's mean/std and feeds it through the same fit pipeline used
+        for real learned baselines, so scoring and SHAP explanations work identically
+        regardless of how the baseline was established.
+        """
+        if device_id not in self._state:
+            self._state[device_id] = _DeviceState(training_start=time.monotonic())
+            self._baselines[device_id] = DeviceBaseline(
+                state="learning",
+                samples_collected=0,
+                samples_required=self._min_samples,
+            )
+        state    = self._state[device_id]
+        baseline = self._baselines[device_id]
+
+        X = np.array([self._stats_to_vector(override)] * _MANUAL_SYNTH_ROWS, dtype=float)
+        # Set before fitting so the single publish inside _fit_and_publish
+        # already carries "manual" — avoids a second, redundant MQTT publish.
+        baseline.source = "manual"
+        # A real clinician submission always clears "awaiting", regardless of
+        # what baseline_mode the device started in.
+        baseline.awaiting_clinician = False
+        self._fit_and_publish(device_id, persona_id, X, state, baseline, stats_override=override)
+
+    def set_baseline_mode(self, device_id: str, persona_id: str, mode: str, stats: dict) -> None:
+        """Baseline strategy selected at patient-add time, or the reset-to-auto-learn
+        action later. "learned" discards any existing model and returns the device to
+        the normal learning flow. "population"/"clinician" immediately seed an active
+        baseline from stats (the persona's population range, resolved by demo_api) —
+        same synthesize-and-fit path as a clinician override, just a different source
+        and, for "clinician", a pending flag until a real override arrives.
+        """
+        if mode == "learned":
+            # Reset — forget any existing model/samples and start fresh.
+            self._state[device_id] = _DeviceState(training_start=time.monotonic())
+            self._baselines[device_id] = DeviceBaseline(
+                state="learning",
+                samples_collected=0,
+                samples_required=self._min_samples,
+            )
+            self._publish_baseline(device_id, self._baseline_as_dict(device_id, self._baselines[device_id]))
+            return
+
+        if device_id not in self._state:
+            self._state[device_id] = _DeviceState(training_start=time.monotonic())
+            self._baselines[device_id] = DeviceBaseline(
+                state="learning",
+                samples_collected=0,
+                samples_required=self._min_samples,
+            )
+        state    = self._state[device_id]
+        baseline = self._baselines[device_id]
+
+        X = np.array([self._stats_to_vector(stats)] * _MANUAL_SYNTH_ROWS, dtype=float)
+        baseline.source = "population"
+        baseline.awaiting_clinician = (mode == "clinician")
+        self._fit_and_publish(device_id, persona_id, X, state, baseline, stats_override=stats)
+
+    @staticmethod
+    def _stats_to_vector(stats: dict) -> list[float]:
+        return [
+            float(stats["hr_mean"]),   float(stats["hr_std"]),
+            float(stats["spo2_mean"]), float(stats["spo2_std"]),
+            float(stats["hrv_mean"]),  float(stats["hrv_std"]),
+        ]
+
+    def _fit_and_publish(
+        self,
+        device_id: str,
+        persona_id: str,
+        X: "np.ndarray",
+        state: _DeviceState,
+        baseline: DeviceBaseline,
+        stats_override: dict | None = None,
+    ) -> None:
+        """Fit IsolationForest + SHAP explainer on X and publish the resulting baseline.
+
+        Shared by both the real-samples path (_train) and the clinician-override path
+        (set_manual_baseline) — X is either trimmed real training vectors or a
+        synthesized replication of a clinician-supplied mean/std.
+
+        stats_override: when set (manual path only), the clinician's own mean/std
+        values are reported as the baseline instead of being recomputed from X — X's
+        rows are identical for the manual path (replicated to give the IsolationForest
+        something to jitter/fit against), so np.std(X) would report 0 rather than the
+        std the clinician actually entered.
+        """
+        from sklearn.ensemble import IsolationForest
+        import shap
 
         try:
             # Augment training data with clinical jitter so the model is calibrated
@@ -265,13 +365,21 @@ class PersonalisedAnalyzer(Analyzer):
             )
             return
 
-        # Compute per-sensor baseline stats from trimmed training data
-        baseline.hr_mean   = float(np.mean(X[:, 0]))
-        baseline.hr_std    = float(np.std(X[:, 0]))
-        baseline.spo2_mean = float(np.mean(X[:, 2]))
-        baseline.spo2_std  = float(np.std(X[:, 2]))
-        baseline.hrv_mean  = float(np.mean(X[:, 4]))
-        baseline.hrv_std   = float(np.std(X[:, 4]))
+        if stats_override is not None:
+            baseline.hr_mean   = float(stats_override["hr_mean"])
+            baseline.hr_std    = float(stats_override["hr_std"])
+            baseline.spo2_mean = float(stats_override["spo2_mean"])
+            baseline.spo2_std  = float(stats_override["spo2_std"])
+            baseline.hrv_mean  = float(stats_override["hrv_mean"])
+            baseline.hrv_std   = float(stats_override["hrv_std"])
+        else:
+            # Compute per-sensor baseline stats from trimmed training data
+            baseline.hr_mean   = float(np.mean(X[:, 0]))
+            baseline.hr_std    = float(np.std(X[:, 0]))
+            baseline.spo2_mean = float(np.mean(X[:, 2]))
+            baseline.spo2_std  = float(np.std(X[:, 2]))
+            baseline.hrv_mean  = float(np.mean(X[:, 4]))
+            baseline.hrv_std   = float(np.std(X[:, 4]))
         baseline.trained_at = time.monotonic()
         baseline.state      = "active"
 
@@ -569,4 +677,6 @@ class PersonalisedAnalyzer(Analyzer):
             "hrv_mean":     round(baseline.hrv_mean, 2),
             "hrv_std":      round(baseline.hrv_std, 2),
             "samples_used": baseline.samples_collected,
+            "source":       baseline.source,
+            "awaiting_clinician": baseline.awaiting_clinician,
         }

@@ -1,5 +1,5 @@
 import { clsx, type ClassValue } from 'clsx';
-import type { RiskLevel, AlertSeverity } from '../types';
+import type { RiskLevel, AlertSeverity, BaselineInfo } from '../types';
 
 export function cn(...inputs: ClassValue[]) {
   return clsx(inputs);
@@ -66,4 +66,20 @@ export function scenarioLabel(scenarioId: string): string {
   return scenarioId
     .replace(/_/g, ' ')
     .replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
+export type BaselineBadgeKind = 'learning' | 'awaiting_clinician' | 'manual' | 'population' | 'learned';
+
+/** Which single baseline badge a patient card should show, in priority order:
+ * still learning > awaiting a clinician's action > clinician-set > population-seeded > AI-learned. */
+export function baselineBadgeKind(
+  baselineState: 'learning' | 'active' | undefined,
+  bl: BaselineInfo | null | undefined,
+): BaselineBadgeKind | null {
+  if (baselineState === 'learning') return 'learning';
+  if (!bl) return null;
+  if (bl.awaiting_clinician) return 'awaiting_clinician';
+  if (bl.source === 'manual') return 'manual';
+  if (bl.source === 'population') return 'population';
+  return 'learned';
 }

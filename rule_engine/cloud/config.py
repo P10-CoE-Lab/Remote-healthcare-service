@@ -39,6 +39,9 @@ class CloudConfig:
     default_fraction_required:   float
     risk_levels:                 dict[str, float]
     rules:                       list[CloudRule] = field(default_factory=list)
+    # Evaluated immediately on the triggering reading — see engine.py's
+    # _check_instant(). window_seconds/fraction_required are unused for these.
+    instant_rules:                list[CloudRule] = field(default_factory=list)
 
 
 def load_cloud_config(path: Path | str) -> CloudConfig:
@@ -55,38 +58,43 @@ def load_cloud_config(path: Path | str) -> CloudConfig:
     topic_prefix       = raw.get("alert_topic_prefix", "alerts/cloud")
     risk_levels        = {k: float(v) for k, v in raw.get("risk_levels", {}).items()}
 
-    rules: list[CloudRule] = []
-    for r in raw.get("rules", []):
-        # Single condition
-        cond = None
-        if "condition" in r:
-            c = r["condition"]
-            cond = CloudCondition(
-                sensor=    str(c["sensor"]),
-                operator=  str(c["operator"]),
-                threshold= float(c["threshold"]),
-            )
+    def _parse_rules(raw_rules: list[dict]) -> list[CloudRule]:
+        parsed: list[CloudRule] = []
+        for r in raw_rules:
+            # Single condition
+            cond = None
+            if "condition" in r:
+                c = r["condition"]
+                cond = CloudCondition(
+                    sensor=    str(c["sensor"]),
+                    operator=  str(c["operator"]),
+                    threshold= float(c["threshold"]),
+                )
 
-        # Multi conditions (AND)
-        multi = []
-        for mc in r.get("multi_conditions", []):
-            multi.append(CloudCondition(
-                sensor=    str(mc["sensor"]),
-                operator=  str(mc["operator"]),
-                threshold= float(mc["threshold"]),
+            # Multi conditions (AND)
+            multi = []
+            for mc in r.get("multi_conditions", []):
+                multi.append(CloudCondition(
+                    sensor=    str(mc["sensor"]),
+                    operator=  str(mc["operator"]),
+                    threshold= float(mc["threshold"]),
+                ))
+
+            parsed.append(CloudRule(
+                id=                str(r["id"]),
+                description=       str(r.get("description", "")),
+                window_seconds=    float(r.get("window_seconds", 30)),
+                fraction_required= float(r.get("fraction_required", default_fraction)),
+                weight=            float(r.get("weight", 0)),
+                severity=          str(r.get("severity", "warning")),
+                cooldown_seconds=  float(r.get("cooldown_seconds", default_cooldown)),
+                condition=         cond,
+                multi_conditions=  multi,
             ))
+        return parsed
 
-        rules.append(CloudRule(
-            id=                str(r["id"]),
-            description=       str(r.get("description", "")),
-            window_seconds=    float(r.get("window_seconds", 30)),
-            fraction_required= float(r.get("fraction_required", default_fraction)),
-            weight=            float(r.get("weight", 0)),
-            severity=          str(r.get("severity", "warning")),
-            cooldown_seconds=  float(r.get("cooldown_seconds", default_cooldown)),
-            condition=         cond,
-            multi_conditions=  multi,
-        ))
+    rules         = _parse_rules(raw.get("rules", []))
+    instant_rules = _parse_rules(raw.get("instant_rules", []))
 
     return CloudConfig(
         alert_topic_prefix=          topic_prefix,
@@ -95,4 +103,5 @@ def load_cloud_config(path: Path | str) -> CloudConfig:
         default_fraction_required=   default_fraction,
         risk_levels=                 risk_levels,
         rules=                       rules,
+        instant_rules=               instant_rules,
     )

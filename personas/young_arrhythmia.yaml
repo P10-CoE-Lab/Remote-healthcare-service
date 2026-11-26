@@ -6,6 +6,12 @@ persona_id: young_arrhythmia
 description: "Female, 34 years old, known paroxysmal arrhythmia, low baseline HRV"
 poc_type: healthcare
 
+# Age band and sex used to pick population reference values (config/population_norms.yaml).
+demographics:
+  age_band: "20-39"
+  sex: female
+
+
 baseline:
   heart_rate:
     min: 60

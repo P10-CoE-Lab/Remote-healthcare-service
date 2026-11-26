@@ -1,11 +1,13 @@
 import { useState } from 'react';
-import { Zap, Trash2, ChevronDown, Heart, Wind, Activity, BatteryLow, BatteryMedium, BatteryFull, WifiOff, ExternalLink, Brain, Radio } from 'lucide-react';
+import { Zap, Trash2, ChevronDown, Heart, Wind, Activity, BatteryLow, BatteryMedium, BatteryFull, WifiOff, ExternalLink, Brain, Radio, Stethoscope, AlertTriangle, Clock, Users } from 'lucide-react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { removePatient, triggerEvent } from '../api/patients';
 import { usePatientVitals } from '../hooks/usePatientVitals';
+import { useAlerts } from '../hooks/useAlerts';
 import { RiskBadge } from './RiskBadge';
 import { PhaseBadge } from './PhaseBadge';
 import { VitalsSparkline } from './VitalsSparkline';
+import { SetBaselineModal } from './SetBaselineModal';
 import type { PatientState } from '../types';
 import {
   cn,
@@ -16,6 +18,7 @@ import {
   statusDotClass,
   scenarioLabel,
   formatMinutes,
+  baselineBadgeKind,
 } from '../lib/utils';
 
 interface PatientCardProps {
@@ -44,6 +47,7 @@ export function PatientCard({ patient }: PatientCardProps) {
   const qc = useQueryClient();
   const [eventsOpen, setEventsOpen]       = useState(false);
   const [triggeredEvent, setTriggeredEvent] = useState<string | null>(null);
+  const [baselineModalOpen, setBaselineModalOpen] = useState(false);
 
   const remove = useMutation({
     mutationFn: () => removePatient(patient.patient_id),
@@ -72,6 +76,15 @@ export function PatientCard({ patient }: PatientCardProps) {
 
   const baselineActive  = patient.baseline_state === 'active';
   const bl              = patient.baseline_info ?? null;
+  const badgeKind       = baselineBadgeKind(patient.baseline_state, bl);
+
+  // Recent fall banner — reuses the existing polled alerts feed, no dedicated
+  // endpoint. H-FALL-cloud fires instantly (see cloud_rules.yaml instant_rules);
+  // shown for 60s so it doesn't linger indefinitely on the card.
+  const { alerts } = useAlerts();
+  const recentFall = alerts.find(
+    (a) => a.patient_id === patient.patient_id && a.rule_id === 'H-FALL-cloud' && Date.now() / 1000 - a.timestamp < 60,
+  );
 
   // Personalised sparkline threshold: mean + 2*std, else fall back to population 100
   const hrThreshold = baselineActive && bl
@@ -120,6 +133,13 @@ export function PatientCard({ patient }: PatientCardProps) {
             </div>
           </div>
           <div className="flex items-center gap-1 shrink-0 ml-2">
+            <button
+              onClick={() => setBaselineModalOpen(true)}
+              className="text-slate-400 hover:text-emerald-600 transition-colors p-1 rounded-md hover:bg-emerald-50"
+              title="Set clinician baseline"
+            >
+              <Stethoscope size={14} />
+            </button>
             <a
               href={`http://localhost:3000/d/healthcare-detail/healthcare-patient-detail?var-device_id=${encodeURIComponent(patient.label)}&from=now-10m&to=now`}
               target="_blank"
@@ -144,12 +164,30 @@ export function PatientCard({ patient }: PatientCardProps) {
         <div className="flex items-center gap-2">
           <BatteryChip level={vitals.battery_level} />
           <RiskBadge level={risk_level} score={patient.risk_score} />
-          {patient.baseline_state === 'learning' && (
+          {badgeKind === 'learning' && (
             <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[9px] font-medium bg-slate-100 text-slate-500 animate-pulse-slow">
               Learning…
             </span>
           )}
-          {baselineActive && (
+          {badgeKind === 'awaiting_clinician' && (
+            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[9px] font-medium bg-amber-50 text-amber-700 border border-amber-200 animate-pulse-slow">
+              <Clock size={9} />
+              Awaiting Clinician
+            </span>
+          )}
+          {badgeKind === 'manual' && (
+            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[9px] font-medium bg-blue-50 text-blue-700 border border-blue-200">
+              <Stethoscope size={9} />
+              Clinician Set
+            </span>
+          )}
+          {badgeKind === 'population' && (
+            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[9px] font-medium bg-slate-100 text-slate-600 border border-slate-200">
+              <Users size={9} />
+              Population Baseline
+            </span>
+          )}
+          {badgeKind === 'learned' && (
             <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[9px] font-medium bg-emerald-50 text-emerald-700 border border-emerald-200">
               <Brain size={9} />
               AI Active
@@ -157,6 +195,18 @@ export function PatientCard({ patient }: PatientCardProps) {
           )}
         </div>
       </div>
+
+      {baselineModalOpen && (
+        <SetBaselineModal patient={patient} onClose={() => setBaselineModalOpen(false)} />
+      )}
+
+      {/* ── Fall alert — inline, never blocks controls ──────────── */}
+      {recentFall && (
+        <div className="mx-5 mb-1 px-3 py-2 bg-red-50 border border-red-200 rounded-lg flex items-center gap-2 text-xs text-red-800 animate-pulse-slow">
+          <AlertTriangle size={12} className="shrink-0 text-red-500" />
+          <span className="flex-1">Fall detected — confirm patient safety</span>
+        </div>
+      )}
 
       {/* ── Offline notice — inline, never blocks controls ──────── */}
       {isDisconnected && (

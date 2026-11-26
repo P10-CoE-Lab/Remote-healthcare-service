@@ -187,7 +187,7 @@ LLM_QUALITY_MODEL=       # used for on-demand patient summaries
 | Provider | Fast model (per-alert) | Quality model (summary) |
 |---|---|---|
 | `mock` | Built-in template (no API key) | Built-in template |
-| `gemini` | gemini-2.0-flash | gemini-2.0-flash |
+| `gemini` | gemini-3.5-flash | gemini-3.5-flash |
 | `anthropic` | claude-haiku-4-5-20251001 | claude-sonnet-4-6 |
 | `openai` | gpt-4o-mini | gpt-4o |
 

@@ -3,6 +3,7 @@ export type PatientStatus = 'running' | 'idle' | 'stopped' | 'error';
 export type AlertSeverity = 'info' | 'warning' | 'critical' | 'emergency';
 export type AlertSource = 'edge' | 'cloud';
 export type PatientSource = 'simulated' | 'hardware';
+export type BaselineMode = 'learned' | 'population' | 'clinician';
 
 export interface VitalsReading {
   timestamp: number;
@@ -31,6 +32,8 @@ export interface BaselineInfo {
   hrv_mean: number;
   hrv_std: number;
   samples_used: number;
+  source?: 'learned' | 'manual' | 'population';
+  awaiting_clinician?: boolean;
 }
 
 export interface PatientState {
@@ -82,6 +85,7 @@ export interface AddPatientPayload {
   compression?: number;
   device_id?: string;
   persona_id?: string;
+  baseline_mode?: BaselineMode;
 }
 
 export interface AddPatientResponse {
@@ -89,6 +93,15 @@ export interface AddPatientResponse {
   patient_id: string;
   label: string;
   message: string;
+}
+
+export interface SetBaselinePayload {
+  heart_rate_min?: number;
+  heart_rate_max?: number;
+  spo2_min?: number;
+  spo2_max?: number;
+  hrv_min?: number;
+  hrv_max?: number;
 }
 
 /** A clinical alert returned by GET /alerts */

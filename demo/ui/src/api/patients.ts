@@ -4,6 +4,7 @@ import type {
   AddPatientPayload,
   AddPatientResponse,
   PatientVitals,
+  SetBaselinePayload,
 } from '../types';
 
 export const getFleet = () =>
@@ -31,6 +32,17 @@ export const triggerEvent = (patientId: string, eventType: string) =>
 
 export const getPatientVitals = (deviceId: string) =>
   apiFetch<PatientVitals>(`/vitals/${deviceId}`);
+
+export const setPatientBaseline = (patientId: string, payload: SetBaselinePayload) =>
+  apiFetch<{ success: boolean; message: string }>(`/patients/${patientId}/baseline`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+
+export const resetPatientBaseline = (patientId: string) =>
+  apiFetch<{ success: boolean; message: string }>(`/patients/${patientId}/baseline/reset`, {
+    method: 'POST',
+  });
 
 export const getPatientSummary = (patientId: string) =>
   apiFetch<{ summary: string; patient_id: string; label: string; generated_at: string; baseline_personalised: boolean }>(

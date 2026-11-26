@@ -16,6 +16,12 @@ persona_id: generic_wearable_patient
 description: "Generic real-hardware wearer — no scripted clinical narrative, thresholds are population defaults only"
 poc_type: healthcare
 
+# Age band and sex used to pick population reference values (config/population_norms.yaml).
+demographics:
+  age_band: "40-59"
+  sex: any
+
+
 # ---------------------------------------------------------------------------
 # Baseline sensor ranges — healthy adult at rest.
 # Population defaults only. PersonalisedAnalyzer (see
@@ -53,6 +59,28 @@ baseline:
     unit: celsius
     sampling_interval_ms: 1000
 
+  # Sensor fusion additions — see HANDOFF_clinician_baseline_and_sensor_fusion.md
+  # Feature 2. Not fed into PersonalisedAnalyzer's feature vector (that stays
+  # HR/SpO2/HRV only) — these exist for cloud_rules.yaml's multi_conditions
+  # fusion rules and the instant fall alert, and for schema consistency.
+  accel_magnitude:
+    min: 0.8
+    max: 1.3
+    unit: g
+    sampling_interval_ms: 1000
+
+  fall_detected:
+    min: 0
+    max: 1
+    unit: boolean
+    sampling_interval_ms: 1000
+
+  battery:
+    min: 0
+    max: 100
+    unit: percent
+    sampling_interval_ms: 1000
+
 # ---------------------------------------------------------------------------
 # Clinical thresholds — standard population boundaries, not patient-specific.
 # Mirrored as hardcoded C++ constants in the wrist-unit firmware
@@ -81,6 +109,9 @@ noise_profile:
   spo2:                   quantization
   heart_rate_variability: gaussian
   body_temperature:       drift
+  accel_magnitude:        gaussian
+  fall_detected:          gaussian
+  battery:                drift
 
 # ---------------------------------------------------------------------------
 # Sensor correlations — none. Real sensor readings don't need scripted

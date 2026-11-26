@@ -42,6 +42,8 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+from simulator.core.persona_loader import ConfigurationError
+from simulator.core.population_norms import population_baseline
 from simulator.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -159,6 +161,18 @@ class AddPatientRequest(BaseModel):
     compression:   float | None = None
     device_id:     str | None = None   # hardware only — the device's fixed id
     persona_id:    str | None = None   # hardware only — which persona/thresholds to classify against
+    baseline_mode: str = "learned"     # "learned" | "population" | "clinician"
+
+
+class SetBaselineRequest(BaseModel):
+    """Clinician-entered normal range per vital. Any pair left unset (both
+    fields None) falls back to the patient's persona population range."""
+    heart_rate_min: float | None = None
+    heart_rate_max: float | None = None
+    spo2_min:       float | None = None
+    spo2_max:       float | None = None
+    hrv_min:        float | None = None
+    hrv_max:        float | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -372,6 +386,62 @@ def _register_hardware_patient(patient_id: str, label: str, device_id: str, pers
             "device_id":  device_id,
             "persona_id": persona_id,
         },
+    )
+
+
+def _persona_population_baseline(persona_id: str) -> dict:
+    """Full population mean/std for HR/SpO2/HRV from a persona's baseline ranges.
+
+    Same mean=(min+max)/2, std=(max-min)/3 conversion as the clinician baseline
+    endpoint (kept as a separate small helper rather than reusing that endpoint's
+    per-field logic, since this always resolves all three vitals from the
+    persona — no partial/user-entered values to merge in).
+    """
+    persona_path = Path("personas") / f"{persona_id}.yaml"
+    persona_doc = yaml.safe_load(persona_path.read_text(encoding="utf-8")) or {}
+    persona_baseline = persona_doc.get("baseline", {})
+
+    # Preferred: reference norms for the persona's age band and sex. Fall back to
+    # the persona's own ranges if demographics are absent or the norms file is
+    # unusable, so a config problem can never break adding a patient mid-demo.
+    demographics = persona_doc.get("demographics")
+    if demographics:
+        try:
+            return population_baseline(demographics["age_band"], demographics.get("sex", "any"))
+        except (ConfigurationError, KeyError, TypeError, ValueError) as exc:
+            logger.warning(
+                "Population norms lookup failed, using persona ranges",
+                extra={"event": "population_norms_fallback", "persona_id": persona_id, "error": str(exc)},
+            )
+
+    def _mean_std(sensor_key: str) -> tuple[float, float]:
+        pop = persona_baseline.get(sensor_key, {})
+        lo, hi = float(pop.get("min", 0.0)), float(pop.get("max", 0.0))
+        return (lo + hi) / 2, (hi - lo) / 3
+
+    hr_mean,   hr_std   = _mean_std("heart_rate")
+    spo2_mean, spo2_std = _mean_std("spo2")
+    hrv_mean,  hrv_std  = _mean_std("heart_rate_variability")
+    return {
+        "hr_mean":   hr_mean,   "hr_std":   hr_std,
+        "spo2_mean": spo2_mean, "spo2_std": spo2_std,
+        "hrv_mean":  hrv_mean,  "hrv_std":  hrv_std,
+    }
+
+
+def _publish_baseline_mode(device_id: str, persona_id: str, mode: str) -> None:
+    """Tell the rule engine which baseline strategy a newly-added patient should
+    use — population/clinician modes seed an immediately-active baseline from the
+    persona's population range; "learned" (the default) needs no message, the
+    device just starts in the normal learning flow on its first reading."""
+    if mode == "learned" or _shared_publisher is None:
+        return
+    payload = {"mode": mode, **_persona_population_baseline(persona_id)}
+    _shared_publisher.publish_raw(
+        topic=   f"config/{device_id}/baseline_mode",
+        payload= json.dumps(payload),
+        qos=     0,
+        retain=  True,
     )
 
 
@@ -926,6 +996,7 @@ def create_app(
                 # should leak a pre-configured condition profile to a demo audience.
                 label = req.label or f"Hardware Patient {patient_id[:4].upper()}"
                 _register_hardware_patient(patient_id, label, req.device_id, req.persona_id)
+                _publish_baseline_mode(req.device_id, req.persona_id, req.baseline_mode)
 
                 return {
                     "success":    True,
@@ -955,6 +1026,9 @@ def create_app(
                 scenario_path= scenario_path,
                 compression=   req.compression,
             )
+
+            sim_persona_id = _fleet[patient_id]["engine"].get_status().persona_id
+            _publish_baseline_mode(_fleet[patient_id]["device_id"], sim_persona_id, req.baseline_mode)
 
             return {
                 "success":    True,
@@ -1015,6 +1089,112 @@ def create_app(
             return _build_patient_status(patient_id)
         except Exception as exc:
             raise HTTPException(status_code=500, detail=str(exc))
+
+    @app.post("/patients/{patient_id}/baseline")
+    async def set_patient_baseline(patient_id: str, req: SetBaselineRequest):
+        """Clinician-entered baseline override — publishes a retained control
+        message on config/{device_id}/baseline_override. The rule engine's
+        PersonalisedAnalyzer picks it up and fits immediately, overriding both
+        any in-progress/learned baseline and the static population thresholds.
+        Mirrors the existing config/{device_id}/patient_label pattern used to
+        push the operator's label down to hardware — same retained-topic shape,
+        different consumer (the rule engine process, not firmware)."""
+        if patient_id not in _fleet:
+            raise HTTPException(status_code=404, detail=f"Patient '{patient_id}' not found")
+        if _shared_publisher is None:
+            raise HTTPException(status_code=503, detail="MQTT publisher not available")
+
+        entry = _fleet[patient_id]
+        if entry.get("hardware"):
+            device_id, persona_id = entry["device_id"], entry["persona_id"]
+        else:
+            status = entry["engine"].get_status()
+            persona_id = status.persona_id
+            device_id  = entry.get("device_id") or f"sim-{persona_id}-{patient_id}"
+
+        persona_path = Path("personas") / f"{persona_id}.yaml"
+        if not persona_path.exists():
+            raise HTTPException(status_code=400, detail=f"Persona file not found: {persona_path}")
+        persona_baseline = (yaml.safe_load(persona_path.read_text(encoding="utf-8")) or {}).get("baseline", {})
+
+        def _resolve_range(user_min: float | None, user_max: float | None, field_label: str, sensor_key: str) -> tuple[float, float]:
+            if user_min is None and user_max is None:
+                pop = persona_baseline.get(sensor_key, {})
+                return float(pop.get("min", 0.0)), float(pop.get("max", 0.0))
+            if user_min is None or user_max is None:
+                raise HTTPException(status_code=400, detail=f"Provide both min and max for {field_label}, or leave both blank")
+            if user_min >= user_max:
+                raise HTTPException(status_code=400, detail=f"{field_label} min must be less than max")
+            return user_min, user_max
+
+        hr_lo,   hr_hi   = _resolve_range(req.heart_rate_min, req.heart_rate_max, "heart rate", "heart_rate")
+        spo2_lo, spo2_hi = _resolve_range(req.spo2_min,       req.spo2_max,       "SpO₂",       "spo2")
+        hrv_lo,  hrv_hi  = _resolve_range(req.hrv_min,        req.hrv_max,        "HRV",         "heart_rate_variability")
+
+        def _mean_std(lo: float, hi: float) -> tuple[float, float]:
+            # std=(max-min)/3 so mean +/- 1.5*std reproduces the entered range
+            # exactly — matches PatientCard.tsx's existing range display formula.
+            return (lo + hi) / 2, (hi - lo) / 3
+
+        hr_mean,   hr_std   = _mean_std(hr_lo,   hr_hi)
+        spo2_mean, spo2_std = _mean_std(spo2_lo, spo2_hi)
+        hrv_mean,  hrv_std  = _mean_std(hrv_lo,  hrv_hi)
+
+        override = {
+            "hr_mean":   hr_mean,   "hr_std":   hr_std,
+            "spo2_mean": spo2_mean, "spo2_std": spo2_std,
+            "hrv_mean":  hrv_mean,  "hrv_std":  hrv_std,
+        }
+
+        _shared_publisher.publish_raw(
+            topic=   f"config/{device_id}/baseline_override",
+            payload= json.dumps(override),
+            qos=     0,
+            retain=  True,
+        )
+
+        logger.info(
+            "Clinician baseline override published",
+            extra={
+                "event":      "baseline_override_published",
+                "patient_id": patient_id,
+                "device_id":  device_id,
+            },
+        )
+
+        return {"success": True, "message": f"Baseline override sent for '{entry['label']}'"}
+
+    @app.post("/patients/{patient_id}/baseline/reset")
+    async def reset_patient_baseline(patient_id: str):
+        """Put a device back into the normal auto-learn flow — discards any
+        existing model (learned, population-seeded, or clinician-set) via the
+        same config/{device_id}/baseline_mode channel used at patient-add time,
+        just with mode="learned"."""
+        if patient_id not in _fleet:
+            raise HTTPException(status_code=404, detail=f"Patient '{patient_id}' not found")
+        if _shared_publisher is None:
+            raise HTTPException(status_code=503, detail="MQTT publisher not available")
+
+        entry = _fleet[patient_id]
+        if entry.get("hardware"):
+            device_id = entry["device_id"]
+        else:
+            status = entry["engine"].get_status()
+            device_id = entry.get("device_id") or f"sim-{status.persona_id}-{patient_id}"
+
+        _shared_publisher.publish_raw(
+            topic=   f"config/{device_id}/baseline_mode",
+            payload= json.dumps({"mode": "learned"}),
+            qos=     0,
+            retain=  True,
+        )
+
+        logger.info(
+            "Baseline reset to auto-learn",
+            extra={"event": "baseline_reset", "patient_id": patient_id, "device_id": device_id},
+        )
+
+        return {"success": True, "message": f"Baseline reset to auto-learn for '{entry['label']}'"}
 
     @app.post("/patients/{patient_id}/event/trigger")
     async def trigger_patient_event(patient_id: str, req: TriggerEventRequest):

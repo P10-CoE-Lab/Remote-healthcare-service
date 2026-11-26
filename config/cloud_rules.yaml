@@ -82,6 +82,41 @@ rules:
         operator: "<"
         threshold: 93
 
+  # Sensor fusion (wrist unit accelerometer) — accel_magnitude changes the
+  # interpretation of an elevated HR: high HR while moving is expected
+  # (exertion), the same HR while still is a materially different signal.
+  # Pure AND of two thresholds — no engine changes needed, multi_conditions
+  # is already sensor-name-agnostic.
+  - id: "H-COMBINED-INACTIVE"
+    description: "Tachycardia while inactive — possible cardiac event rather than exertion"
+    window_seconds: 30
+    fraction_required: 0.70
+    weight: 70
+    severity: "critical"
+    cooldown_seconds: 60
+    multi_conditions:
+      - sensor: "heart_rate"
+        operator: ">"
+        threshold: 100
+      - sensor: "accel_magnitude"
+        operator: "<"
+        threshold: 1.2
+
+# Instant rules — evaluated immediately on the triggering reading, not after
+# a sustained window. For events that are a single-instant spike rather than
+# a sustained condition (a fall isn't something you wait 20s of a 30s window
+# to confirm). Generic list, not hardcoded to fall, so future single-instant
+# hardware events can reuse this section without more code.
+instant_rules:
+  - id: "H-FALL-cloud"
+    description: "Fall detected — wrist unit confirmed fall event"
+    severity: "emergency"
+    cooldown_seconds: 60
+    condition:
+      sensor: "fall_detected"
+      operator: "=="
+      threshold: 1
+
 personalised_baseline:
   enabled: true
   min_training_samples: 150         # feature vectors needed before training
