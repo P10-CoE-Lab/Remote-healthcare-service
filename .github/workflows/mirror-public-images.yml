@@ -1,0 +1,86 @@
+name: Mirror Public Docker Images to ECR
+
+on:
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: read
+
+env:
+  AWS_REGION: ap-south-1
+  ECR_REPOSITORY: p10poc/coe
+
+jobs:
+  mirror-images:
+    name: Mirror Public Images
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Verify AWS Identity
+        run: aws sts get-caller-identity
+
+      - name: Login to Amazon ECR
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Mirror Public Images to ECR
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          ECR_REGISTRY="${{ steps.login-ecr.outputs.registry }}"
+          ECR_URI="${ECR_REGISTRY}/${ECR_REPOSITORY}"
+
+          # Public source image | ECR destination tag
+          IMAGES=(
+            "eclipse-mosquitto:2|mosquitto-2"
+            "influxdb:2.7|influxdb-2.7"
+            "telegraf:1.30|telegraf-1.30"
+            "grafana/grafana:latest|grafana-latest"
+            "mailhog/mailhog:latest|mailhog-latest"
+          )
+
+          for ITEM in "${IMAGES[@]}"; do
+
+            SOURCE_IMAGE="${ITEM%%|*}"
+            TARGET_TAG="${ITEM##*|}"
+
+            echo "----------------------------------------"
+            echo "Source: ${SOURCE_IMAGE}"
+            echo "Target: ${ECR_URI}:${TARGET_TAG}"
+            echo "----------------------------------------"
+
+            # Skip if image already exists in ECR
+            if aws ecr describe-images \
+              --repository-name "${ECR_REPOSITORY}" \
+              --image-ids imageTag="${TARGET_TAG}" \
+              >/dev/null 2>&1; then
+
+              echo "Image already exists. Skipping: ${TARGET_TAG}"
+              continue
+            fi
+
+            echo "Pulling public image..."
+
+            docker pull --platform linux/amd64 "${SOURCE_IMAGE}"
+
+            echo "Tagging image..."
+
+            docker tag "${SOURCE_IMAGE}" "${ECR_URI}:${TARGET_TAG}"
+
+            echo "Pushing image to ECR..."
+
+            docker push "${ECR_URI}:${TARGET_TAG}"
+
+            echo "Successfully pushed: ${TARGET_TAG}"
+
+          done
+
+          echo "All public image mirroring operations completed."
