@@ -35,41 +35,58 @@ git clone https://github.com/P10-CoE-Lab/Remote-healthcare-service.git
 cd Remote-healthcare-service
 ```
 
-### 2. Create a virtual environment and install dependencies
-
-```bash
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
-```
-
-### 3. Configure environment
+### 2. Configure environment
 
 ```bash
 cp .env.example .env
-# Edit .env — at minimum set ALERT_EMAIL and LLM_PROVIDER
+cp Notification_Service/.env.example Notification_Service/.env
+# Edit .env — at minimum set ALERT_EMAIL and LLM_PROVIDER (use mock to run without an LLM key)
 ```
 
-### 4. Build the React UI
+### 3. Start everything (Docker — recommended)
+
+Requires Docker with Docker Compose. Nothing else to install: Python and Node
+are inside the images, and there is no virtual environment to activate.
 
 ```bash
-cd demo/ui
-npm install
-npm run build
-cd ../..
+docker compose up -d --build     # first run builds the images (a few minutes)
+docker compose ps                # all services should be "Up"
 ```
 
-### 5. Start everything
+Then open http://localhost:8000 and **add a patient** (patients are held in
+memory, so they must be re-added after every restart).
 
 ```bash
-./start.sh
+docker compose logs -f app rule-engine   # follow the Python services' logs
+docker compose down                      # stop everything (data volumes are kept)
 ```
 
-### 6. Stop everything
+This is the same setup used on a server — see [DEPLOY.md](DEPLOY.md) for the
+AWS/server runbook (ports, security group, start/stop, hardening notes).
+
+> Older installs have the `docker-compose` (hyphenated) command instead of
+> `docker compose` — both work the same here.
+
+### Alternative: local development without Docker for the Python code
+
+Use this only when editing the Python code and wanting changes to apply without
+rebuilding an image. It runs the infrastructure in Docker and the simulator and
+rule engine directly on your machine.
 
 ```bash
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+
+(cd demo/ui && npm install && npm run build)   # build the React UI into demo/static
+
+./start.sh      # uses .venv/bin/python — no need to activate the environment
 ./stop.sh
 ```
+
+> **Run one setup at a time.** `docker-compose.yml` (full stack) and
+> `docker-compose.dev.yml` (infrastructure only, used by `start.sh`) use the same
+> ports, so running both together fails — and two copies of the Python services
+> fighting over one MQTT connection show up as endless disconnect/reconnect.
 
 ---
 
@@ -78,9 +95,13 @@ cd ../..
 | Service | URL | Credentials |
 |---|---|---|
 | Demo UI (React) | http://localhost:8000 | — |
-| Grafana | http://localhost:3000 | admin / admin |
-| InfluxDB | http://localhost:8086 | token: `my-token` |
+| Grafana | http://localhost:3000 | admin / admin (set `GRAFANA_ADMIN_PASSWORD` in `.env` to change) |
 | Mailhog (email preview) | http://localhost:8025 | — |
+| MQTT broker | localhost:1883 | none (anonymous) — used by the simulator and real hardware |
+| InfluxDB | http://localhost:8086 | token: `my-token` — published only by the local-development setup (`start.sh`) |
+
+With the Docker setup, InfluxDB, the notification service and MQTT-over-WebSocket
+are intentionally **not** published to the host.
 
 ---
 
@@ -239,12 +260,15 @@ Email is delivered via Mailhog in development (visible at http://localhost:8025)
 │   └── cloud_rules.yaml       Cloud rule definitions
 │
 ├── docker/                    Grafana dashboards, Telegraf, Mosquitto config
-├── docker-compose.dev.yml     Full dev stack (MQTT, InfluxDB, Grafana, Mailhog)
+├── docker-compose.yml         Whole stack in containers (recommended; used on servers)
+├── docker-compose.dev.yml     Infrastructure only, for local development with start.sh
+├── Dockerfile                 Image for the app and rule engine (builds the React UI too)
+├── DEPLOY.md                  Server / AWS runbook
 ├── .env.example               Environment variable template
 ├── requirements.txt
 ├── run.py                     Simulator entry point
-├── start.sh                   Start all services
-└── stop.sh                    Stop all services
+├── start.sh                   Local development: infrastructure in Docker + Python on the host
+└── stop.sh                    Stop the local-development setup
 ```
 
 ---
@@ -252,6 +276,12 @@ Email is delivered via Mailhog in development (visible at http://localhost:8025)
 ## Environment Variables
 
 Copy `.env.example` to `.env` and set:
+
+> With the Docker setup, `docker-compose.yml` overrides the connection settings
+> (`MQTT_HOST`, `INFLUXDB_URL`, `NOTIFICATION_SERVICE_URL`, ...) so containers
+> find each other by service name. Only the alert and LLM settings in `.env`
+> need your attention. The `localhost` values below apply to the
+> local-development setup.
 
 ```bash
 # Alert email (leave blank to disable)
