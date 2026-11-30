@@ -15,6 +15,14 @@ fi
 
 mkdir -p logs
 
+# Use the venv's Python directly — no need to activate the environment first.
+# Checked up front so a missing venv fails before any container is started.
+PYTHON="$SCRIPT_DIR/.venv/bin/python"
+if [ ! -x "$PYTHON" ]; then
+  echo "Error: $PYTHON not found. Create it first: python3 -m venv .venv && .venv/bin/pip install -r requirements.txt" >&2
+  exit 1
+fi
+
 # ── 1. Docker infrastructure ──────────────────────────────────────────────────
 echo "Starting Docker services (MQTT, InfluxDB, Grafana, Mailhog, Notification)..."
 docker-compose -f docker-compose.dev.yml up -d --build
@@ -24,12 +32,12 @@ sleep 4
 
 # ── 2. Simulator ──────────────────────────────────────────────────────────────
 echo "Starting simulator..."
-nohup python run.py --population --demo > logs/simulator.log 2>&1 &
+nohup "$PYTHON" run.py --population --demo > logs/simulator.log 2>&1 &
 echo $! > .pid.simulator
 
 # ── 3. Rule engine + alert notifier ──────────────────────────────────────────
 echo "Starting rule engine..."
-nohup python -m rule_engine.service > logs/rule_engine.log 2>&1 &
+nohup "$PYTHON" -m rule_engine.service > logs/rule_engine.log 2>&1 &
 echo $! > .pid.rule_engine
 
 echo ""

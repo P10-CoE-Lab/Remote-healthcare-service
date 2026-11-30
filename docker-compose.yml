@@ -1,0 +1,138 @@
+# docker-compose.yml
+# -------------------
+# The whole Remote Healthcare demo stack in one file — no virtual environment,
+# no start.sh. On a server:
+#
+#     cp .env.example .env                                   # then edit it
+#     cp Notification_Service/.env.example Notification_Service/.env
+#     docker compose up -d --build
+#
+# Stop everything:  docker compose down        (data volumes are kept)
+# See logs:         docker compose logs -f app rule-engine
+#
+# docker-compose.dev.yml is the older laptop-only file (infrastructure only,
+# Python programs run on the host via start.sh). This file replaces it for
+# server / demo use. Do not run both at the same time — the ports clash.
+#
+# Containers reach each other by service name (mosquitto, influxdb, ...),
+# so the connection settings below deliberately override anything in .env.
+
+x-python-app: &python-app
+  build: .
+  image: vitals-simulator:local
+  env_file: .env
+  environment:
+    MQTT_HOST: mosquitto
+    MQTT_PORT: "1883"
+    INFLUXDB_URL: http://influxdb:8086
+    INFLUXDB_TOKEN: my-token
+    INFLUXDB_ORG: iot_org
+    INFLUXDB_BUCKET: iot_poc
+    NOTIFICATION_SERVICE_URL: http://notification-service:8000
+    DEMO_API_PORT: "8000"
+  restart: unless-stopped
+
+services:
+
+  # ── Infrastructure ─────────────────────────────────────────────────────────
+
+  mosquitto:
+    image: eclipse-mosquitto:2
+    ports:
+      - "1883:1883"            # MQTT — simulator, rule engine and real hardware
+    volumes:
+      - ./docker/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+    healthcheck:
+      test: ["CMD-SHELL", "mosquitto_pub -h localhost -t healthcheck -m ok"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  influxdb:
+    image: influxdb:2.7
+    environment:
+      DOCKER_INFLUXDB_INIT_MODE: setup
+      DOCKER_INFLUXDB_INIT_USERNAME: admin
+      DOCKER_INFLUXDB_INIT_PASSWORD: adminpassword
+      DOCKER_INFLUXDB_INIT_ORG: iot_org
+      DOCKER_INFLUXDB_INIT_BUCKET: iot_poc
+      DOCKER_INFLUXDB_INIT_ADMIN_TOKEN: my-token
+    volumes:
+      - influxdb_data:/var/lib/influxdb2
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8086/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  telegraf:
+    image: telegraf:1.30
+    depends_on:
+      mosquitto:
+        condition: service_healthy
+      influxdb:
+        condition: service_healthy
+    volumes:
+      - ./docker/telegraf.conf:/etc/telegraf/telegraf.conf:ro
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana:latest
+    ports:
+      - "3000:3000"
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./docker/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./docker/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    depends_on:
+      influxdb:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # Fake inbox that catches alert emails so a demo can show them safely.
+  mailhog:
+    image: mailhog/mailhog
+    ports:
+      - "8025:8025"            # inbox web page
+    restart: unless-stopped
+
+  notification-service:
+    build: ./Notification_Service
+    env_file: ./Notification_Service/.env
+    volumes:
+      - ./Notification_Service/templates:/app/templates:ro
+      - ./Notification_Service/notification-config.yaml:/app/notification-config.yaml:ro
+    depends_on:
+      - mailhog
+    restart: unless-stopped
+
+  # ── Our two Python programs (same image, different command) ────────────────
+
+  # Simulator + demo API + web UI  (http://<server>:8000)
+  app:
+    <<: *python-app
+    command: ["--population"]
+    ports:
+      - "8000:8000"
+    depends_on:
+      mosquitto:
+        condition: service_healthy
+
+  # Rule engine + alert notifier
+  rule-engine:
+    <<: *python-app
+    entrypoint: ["python", "-m", "rule_engine.service"]
+    depends_on:
+      mosquitto:
+        condition: service_healthy
+      notification-service:
+        condition: service_started
+
+volumes:
+  influxdb_data:
+  grafana_data:

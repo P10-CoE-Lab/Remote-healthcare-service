@@ -1,0 +1,10 @@
+# Keep secrets and local leftovers out of the notification-service image.
+.env
+.env.*
+!.env.example
+logs/
+tests/
+__pycache__/
+*.pyc
+.pytest_cache/
+.git/
