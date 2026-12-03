@@ -180,7 +180,7 @@ jobs:
           unzip -o /tmp/remote-healthcare.zip -d $Q_DEPLOY_DIR
           cd $Q_DEPLOY_DIR
           chmod +x deploy.sh
-          ./deploy.sh $Q_IMAGE_TAG
+          bash ./deploy.sh $Q_IMAGE_TAG
           rm -f /tmp/remote-healthcare.zip
           EOF
           )
