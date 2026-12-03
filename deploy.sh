@@ -7,7 +7,7 @@ set -Eeuo pipefail
 IMAGE_TAG="${1:?Application image tag is required}"
 
 AWS_REGION="ap-south-1"
-SECRET_ID="p10p0/healthcare/env"
+SECRET_ID="p10poc/healthcare/env"
 COMPOSE_FILE="docker-compose-prod.yaml"
 
 echo "Starting Remote Healthcare deployment"
