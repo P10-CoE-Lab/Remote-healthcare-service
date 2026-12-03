@@ -1,0 +1,246 @@
+
+name: Remote Healthcare - Deploy to EC2
+
+on:
+  workflow_dispatch:
+    inputs:
+      instance_id:
+        description: "Target EC2 Instance ID"
+        required: true
+        type: string
+
+      image_tag:
+        description: "Exact image tag from the successful CI run"
+        required: true
+        type: string
+
+permissions:
+  id-token: write
+  contents: read
+
+env:
+  AWS_REGION: ap-south-1
+
+jobs:
+  deploy:
+    name: Deploy Remote Healthcare
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+
+      # --------------------------------------------------
+      # 1. Checkout repository
+      # --------------------------------------------------
+
+      - name: Checkout source code
+        uses: actions/checkout@v4
+
+      # --------------------------------------------------
+      # 2. Configure AWS credentials using GitHub OIDC
+      # --------------------------------------------------
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      # --------------------------------------------------
+      # 3. Verify AWS identity
+      # --------------------------------------------------
+
+      - name: Verify AWS identity
+        run: aws sts get-caller-identity
+
+      # --------------------------------------------------
+      # 4. Validate deployment inputs
+      # --------------------------------------------------
+
+      - name: Validate deployment inputs
+        env:
+          INSTANCE_ID: ${{ inputs.instance_id }}
+          IMAGE_TAG: ${{ inputs.image_tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          [[ "$INSTANCE_ID" =~ ^i-[a-f0-9]+$ ]] || {
+            echo "Invalid EC2 instance ID"
+            exit 1
+          }
+
+          [[ "$IMAGE_TAG" =~ ^[a-zA-Z0-9._-]+$ ]] || {
+            echo "Invalid or missing application image tag"
+            exit 1
+          }
+
+      # --------------------------------------------------
+      # 5. Read deployment configuration from Parameter Store
+      # --------------------------------------------------
+
+      - name: Read deployment configuration
+        id: config
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          BUCKET=$(aws ssm get-parameter \
+            --name "/remote-healthcare/deploy/deployment-bucket" \
+            --query "Parameter.Value" \
+            --output text)
+
+          DEPLOY_DIR=$(aws ssm get-parameter \
+            --name "/remote-healthcare/deploy/deploy-dir" \
+            --query "Parameter.Value" \
+            --output text)
+
+          echo "bucket=$BUCKET" >> "$GITHUB_OUTPUT"
+          echo "deploy_dir=$DEPLOY_DIR" >> "$GITHUB_OUTPUT"
+
+      # --------------------------------------------------
+      # 6. Validate deployment files
+      # --------------------------------------------------
+
+      - name: Validate deployment files
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          test -f docker-compose-prod.yaml
+          test -f deploy.sh
+          test -f docker/mosquitto.conf
+          test -f docker/telegraf.conf
+          test -d docker/grafana
+          test -d Notification_Service/templates
+          test -f Notification_Service/notification-config.yaml
+
+      # --------------------------------------------------
+      # 7. Package production deployment files
+      # --------------------------------------------------
+
+      - name: Package production deployment files
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          zip -r remote-healthcare.zip \
+            docker-compose-prod.yaml \
+            deploy.sh \
+            docker/ \
+            Notification_Service/templates/ \
+            Notification_Service/notification-config.yaml
+
+      # --------------------------------------------------
+      # 8. Upload deployment package to S3
+      # --------------------------------------------------
+
+      - name: Upload package to S3
+        id: upload
+        shell: bash
+        env:
+          BUCKET: ${{ steps.config.outputs.bucket }}
+        run: |
+          set -euo pipefail
+
+          S3_KEY="remote-healthcare/${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.zip"
+
+          aws s3 cp remote-healthcare.zip \
+            "s3://${BUCKET}/${S3_KEY}"
+
+          echo "s3_key=$S3_KEY" >> "$GITHUB_OUTPUT"
+
+      # --------------------------------------------------
+      # 9. Invoke EC2 deployment through SSM
+      # --------------------------------------------------
+
+      - name: Invoke EC2 deployment through SSM
+        id: ssm
+        shell: bash
+        env:
+          INSTANCE_ID: ${{ inputs.instance_id }}
+          IMAGE_TAG: ${{ inputs.image_tag }}
+          DEPLOY_DIR: ${{ steps.config.outputs.deploy_dir }}
+          BUCKET: ${{ steps.config.outputs.bucket }}
+          S3_KEY: ${{ steps.upload.outputs.s3_key }}
+        run: |
+          set -euo pipefail
+
+          # Safely quote values for the EC2 shell command
+          printf -v Q_DEPLOY_DIR '%q' "$DEPLOY_DIR"
+          printf -v Q_BUCKET '%q' "$BUCKET"
+          printf -v Q_S3_KEY '%q' "$S3_KEY"
+          printf -v Q_REGION '%q' "$AWS_REGION"
+          printf -v Q_IMAGE_TAG '%q' "$IMAGE_TAG"
+
+          REMOTE_SCRIPT=$(cat <<EOF
+          set -eu
+          mkdir -p $Q_DEPLOY_DIR
+          aws s3 cp s3://$Q_BUCKET/$Q_S3_KEY /tmp/remote-healthcare.zip --region $Q_REGION
+          unzip -o /tmp/remote-healthcare.zip -d $Q_DEPLOY_DIR
+          cd $Q_DEPLOY_DIR
+          chmod +x deploy.sh
+          ./deploy.sh $Q_IMAGE_TAG
+          rm -f /tmp/remote-healthcare.zip
+          EOF
+          )
+
+          COMMANDS=$(jq -n \
+            --arg script "$REMOTE_SCRIPT" \
+            '{commands: [$script]}')
+
+          COMMAND_ID=$(aws ssm send-command \
+            --instance-ids "$INSTANCE_ID" \
+            --document-name "AWS-RunShellScript" \
+            --comment "Deploy Remote Healthcare from private ECR" \
+            --parameters "$COMMANDS" \
+            --query "Command.CommandId" \
+            --output text)
+
+          echo "command_id=$COMMAND_ID" >> "$GITHUB_OUTPUT"
+
+          echo "SSM Command ID: $COMMAND_ID"
+
+      # --------------------------------------------------
+      # 10. Wait for deployment and report result
+      # --------------------------------------------------
+
+      - name: Wait for deployment and report result
+        shell: bash
+        env:
+          INSTANCE_ID: ${{ inputs.instance_id }}
+          COMMAND_ID: ${{ steps.ssm.outputs.command_id }}
+        run: |
+          set -euo pipefail
+
+          for attempt in $(seq 1 360); do
+
+            RESULT=$(aws ssm get-command-invocation \
+              --command-id "$COMMAND_ID" \
+              --instance-id "$INSTANCE_ID" \
+              --output json 2>/dev/null || true)
+
+            STATUS=$(echo "$RESULT" | jq -r '.Status // "Pending"')
+
+            echo "Deployment status: $STATUS"
+
+            case "$STATUS" in
+
+              Success)
+                echo "$RESULT" | jq -r '.StandardOutputContent'
+                exit 0
+                ;;
+
+              Failed|Cancelled|TimedOut)
+                echo "$RESULT" | jq -r '.StandardOutputContent'
+                echo "$RESULT" | jq -r '.StandardErrorContent'
+                exit 1
+                ;;
+
+            esac
+
+            sleep 5
+          done
+
+          echo "Deployment timed out waiting for SSM."
+          exit 1

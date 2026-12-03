@@ -1,0 +1,143 @@
+# docker-compose-prod.yaml
+# Remote Healthcare - Production
+# All images are pulled exclusively from private AWS ECR.
+#
+# Deploy:
+# docker compose -f docker-compose-prod.yaml pull
+# docker compose -f docker-compose-prod.yaml up -d --no-build --remove-orphans
+#
+# Logs:
+# docker compose -f docker-compose-prod.yaml logs -f
+#
+# Stop:
+# docker compose -f docker-compose-prod.yaml down
+
+x-ecr-image: &ecr-image
+  "${ECR_REGISTRY}/${ECR_REPOSITORY}"
+
+
+# Remote Healthcare - Production Docker Compose
+
+x-python-app: &python-app
+  image: "${ECR_REGISTRY}/${ECR_REPOSITORY}:vitals-${IMAGE_TAG}"
+  env_file:
+    - .env
+  environment:
+    MQTT_HOST: mosquitto
+    MQTT_PORT: "1883"
+    INFLUXDB_URL: http://influxdb:8086
+    INFLUXDB_TOKEN: ${INFLUXDB_TOKEN}
+    INFLUXDB_ORG: iot_org
+    INFLUXDB_BUCKET: iot_poc
+    NOTIFICATION_SERVICE_URL: http://notification-service:8000
+    DEMO_API_PORT: "8000"
+  restart: unless-stopped
+
+services:
+
+  mosquitto:
+    image: "${ECR_REGISTRY}/${ECR_REPOSITORY}:mosquitto-2"
+    ports:
+      - "1883:1883"
+    volumes:
+      - ./docker/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - mosquitto_pub -h localhost -t healthcheck -m ok
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  influxdb:
+    image: "${ECR_REGISTRY}/${ECR_REPOSITORY}:influxdb-2.7"
+    environment:
+      DOCKER_INFLUXDB_INIT_MODE: setup
+      DOCKER_INFLUXDB_INIT_USERNAME: admin
+      DOCKER_INFLUXDB_INIT_PASSWORD: ${INFLUXDB_ADMIN_PASSWORD}
+      DOCKER_INFLUXDB_INIT_ORG: iot_org
+      DOCKER_INFLUXDB_INIT_BUCKET: iot_poc
+      DOCKER_INFLUXDB_INIT_ADMIN_TOKEN: ${INFLUXDB_TOKEN}
+    volumes:
+      - influxdb_data:/var/lib/influxdb2
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - curl -sf http://localhost:8086/health || exit 1
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  telegraf:
+    image: "${ECR_REGISTRY}/${ECR_REPOSITORY}:telegraf-1.30"
+    depends_on:
+      mosquitto:
+        condition: service_healthy
+      influxdb:
+        condition: service_healthy
+    volumes:
+      - ./docker/telegraf.conf:/etc/telegraf/telegraf.conf:ro
+    restart: unless-stopped
+
+  grafana:
+    image: "${ECR_REGISTRY}/${ECR_REPOSITORY}:grafana-latest"
+    ports:
+      - "3000:3000"
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./docker/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./docker/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    depends_on:
+      influxdb:
+        condition: service_healthy
+    restart: unless-stopped
+
+  mailhog:
+    image: "${ECR_REGISTRY}/${ECR_REPOSITORY}:mailhog-latest"
+    ports:
+      - "8025:8025"
+    restart: unless-stopped
+
+  notification-service:
+    image: "${ECR_REGISTRY}/${ECR_REPOSITORY}:notification-${IMAGE_TAG}"
+    env_file:
+      - Notification_Service/.env
+    volumes:
+      - ./Notification_Service/templates:/app/templates:ro
+      - ./Notification_Service/notification-config.yaml:/app/notification-config.yaml:ro
+    depends_on:
+      - mailhog
+    restart: unless-stopped
+
+  app:
+    <<: *python-app
+    command: ["--population"]
+    ports:
+      - "8000:8000"
+    depends_on:
+      mosquitto:
+        condition: service_healthy
+      influxdb:
+        condition: service_healthy
+      notification-service:
+        condition: service_started
+
+  rule-engine:
+    <<: *python-app
+    entrypoint: ["python", "-m", "rule_engine.service"]
+    depends_on:
+      mosquitto:
+        condition: service_healthy
+      influxdb:
+        condition: service_healthy
+      notification-service:
+        condition: service_started
+
+volumes:
+  influxdb_data:
+  grafana_data:
