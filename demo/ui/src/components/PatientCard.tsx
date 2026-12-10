@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Zap, Trash2, ChevronDown, Heart, Wind, Activity, BatteryLow, BatteryMedium, BatteryFull, WifiOff, ExternalLink, Brain, Radio, Stethoscope, AlertTriangle, Clock, Users } from 'lucide-react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { removePatient, triggerEvent } from '../api/patients';
+import { grafanaPatientUrl } from '../api/grafana';
 import { usePatientVitals } from '../hooks/usePatientVitals';
 import { useAlerts } from '../hooks/useAlerts';
 import { RiskBadge } from './RiskBadge';
@@ -141,7 +142,7 @@ export function PatientCard({ patient }: PatientCardProps) {
               <Stethoscope size={14} />
             </button>
             <a
-              href={`http://localhost:3000/d/healthcare-detail/healthcare-patient-detail?var-device_id=${encodeURIComponent(patient.label)}&from=now-10m&to=now`}
+              href={grafanaPatientUrl(patient.label)}
               target="_blank"
               rel="noopener noreferrer"
               className="text-slate-400 hover:text-blue-500 transition-colors p-1 rounded-md hover:bg-blue-50"

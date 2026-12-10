@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Heart, Wind, Activity, BatteryLow, BatteryMedium, BatteryFull, WifiOff, ExternalLink, Brain, Stethoscope, Clock } from 'lucide-react';
 import type { PatientState } from '../types';
 import { usePatientVitals } from '../hooks/usePatientVitals';
+import { grafanaPatientUrl } from '../api/grafana';
 import { VitalsSparkline } from './VitalsSparkline';
 import { SummaryModal } from './SummaryModal';
 import { SetBaselineModal } from './SetBaselineModal';
@@ -79,7 +80,7 @@ export function ClientPatientCard({ patient }: ClientPatientCardProps) {
             <h3 className="font-semibold text-slate-900 text-base truncate">{patient.label}</h3>
           </div>
           <a
-            href={`http://localhost:3000/d/healthcare-detail/healthcare-patient-detail?var-device_id=${encodeURIComponent(patient.label)}&from=now-10m&to=now`}
+            href={grafanaPatientUrl(patient.label)}
             target="_blank"
             rel="noopener noreferrer"
             className="text-slate-400 hover:text-blue-500 transition-colors p-1 rounded-md hover:bg-blue-50 shrink-0 ml-2"
