@@ -2,9 +2,10 @@
 name: Remote Healthcare - Build and Push to ECR
 
 on:
-  push:
-    branches:
-      - feature/clinician-baseline-and-sensor-fusion
+  workflow_dispatch:
+#  push:
+#    branches:
+#      - feature/clinician-baseline-and-sensor-fusion
 
 permissions:
   id-token: write
@@ -48,6 +49,7 @@ jobs:
       # Build Vitals Application
       # --------------------------------------------------
       - name: Build and Push Vitals Application
+        id: vitals-build
         uses: docker/build-push-action@v6
         with:
           context: .
@@ -63,6 +65,7 @@ jobs:
       # Build Notification Service
       # --------------------------------------------------
       - name: Build and Push Notification Service
+        id: notification-build
         uses: docker/build-push-action@v6
         with:
           context: ./Notification_Service
@@ -74,10 +77,35 @@ jobs:
           tags: |
             ${{ steps.login-ecr.outputs.registry }}/${{ env.ECR_REPOSITORY }}:notification-${{ steps.image-tag.outputs.TAG }}
 
-      - name: Display Published Images
+      # --------------------------------------------------
+      # Display Build Summary
+      # --------------------------------------------------
+      - name: Display Published Images and Build Status
+        if: always()
+        env:
+          IMAGE_TAG: ${{ steps.image-tag.outputs.TAG }}
+          VITALS_STATUS: ${{ steps.vitals-build.outcome }}
+          NOTIFICATION_STATUS: ${{ steps.notification-build.outcome }}
+          JOB_STATUS: ${{ job.status }}
         run: |
-          echo "Vitals Image:"
-          echo "${{ steps.login-ecr.outputs.registry }}/${{ env.ECR_REPOSITORY }}:vitals-${{ steps.image-tag.outputs.TAG }}"
-          echo "Notification Image:"
-          echo "${{ steps.login-ecr.outputs.registry }}/${{ env.ECR_REPOSITORY }}:notification-${{ steps.image-tag.outputs.TAG }}"
+          echo "## Remote Healthcare - Docker Build Summary" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
 
+          echo "| Details | Value |" >> "$GITHUB_STEP_SUMMARY"
+          echo "|---|---|" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Repository | ${{ github.repository }} |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Branch | ${{ github.ref_name }} |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Commit | ${{ github.sha }} |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Image Tag | ${IMAGE_TAG:-Not generated} |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Build Date (UTC) | $(date -u '+%Y-%m-%d %H:%M:%S') |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Vitals Build Status | ${VITALS_STATUS:-Not run} |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Notification Build Status | ${NOTIFICATION_STATUS:-Not run} |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Overall Job Status | ${JOB_STATUS:-Unknown} |" >> "$GITHUB_STEP_SUMMARY"
+
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "### ECR Image Tags" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Vitals: vitals-${IMAGE_TAG:-Not generated}" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Notification Service: notification-${IMAGE_TAG:-Not generated}" >> "$GITHUB_STEP_SUMMARY"
+
+          echo "Build summary generated."
